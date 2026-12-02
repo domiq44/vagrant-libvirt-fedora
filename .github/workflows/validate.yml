@@ -1,0 +1,67 @@
+name: Validate
+
+on: [push, pull_request]
+
+jobs:
+  lint:
+    name: Lint (shellcheck + shfmt)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck and shfmt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          curl -sSLo shfmt https://github.com/mvdan/sh/releases/download/v3.8.0/shfmt_v3.8.0_linux_amd64
+          chmod +x shfmt
+          sudo mv shfmt /usr/local/bin/
+          shfmt --version
+      - name: Run shellcheck
+        run: |
+          cd scripts
+          shellcheck -x *.sh ../test/integration.sh
+      - name: Run shfmt (check only)
+        run: shfmt -d scripts/*.sh test/integration.sh
+
+  validate:
+    name: Validate & Unit Tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-${{ runner.os }}-${{ hashFiles('**/validate.yml') }}
+          restore-keys: |
+            apt-${{ runner.os }}-
+      - name: Install Vagrant and libvirt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y vagrant libvirt-dev build-essential \
+            libvirt-daemon-system qemu-kvm
+          # Remove system package if present to avoid conflict
+          sudo apt-get remove -y vagrant-libvirt 2>/dev/null || true
+          vagrant plugin install vagrant-libvirt
+          vagrant --version
+          vagrant plugin list
+      - name: Start libvirt
+        run: |
+          sudo service libvirtd start || sudo systemctl start libvirtd || true
+          sudo usermod -aG libvirt $USER
+      - name: Validate Vagrantfile
+        run: |
+          newgrp libvirt << 'EOF'
+          vagrant validate
+          EOF
+      - name: Unit tests
+        run: |
+          sudo apt-get install -y bats
+          make test-unit
+
+  # Integration tests (KVM nested) are local-only:
+  # - private_network DHCP doesn't work reliably on GitHub Actions runners
+  # - Run locally: make up-full && make test-integration
+  # - See docs/TESTING.md "Tests d'intégration" section
